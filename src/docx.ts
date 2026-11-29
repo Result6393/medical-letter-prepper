@@ -46,6 +46,28 @@ export function letterBodyXml(l: Letter): string {
 }
 
 /**
+ * A section with no header or footer links of its own shows the previous section's. Only the final
+ * section is kept, so links that live in an earlier section are copied into it, or the letterhead's
+ * footer would be lost along with the body text.
+ */
+function inheritHeaderFooterRefs(section: string, earlier: string): string {
+  let result = section;
+  for (const kind of ['header', 'footer']) {
+    const re = new RegExp(`<w:${kind}Reference\\b[^>]*/>`, 'g');
+    const have = new Set((section.match(re) ?? []).map((t) => /w:type="(\w+)"/.exec(t)?.[1] ?? 'default'));
+    const inherited = new Map<string, string>();
+    for (const sect of earlier.match(/<w:sectPr\b[\s\S]*?<\/w:sectPr>/g) ?? []) {
+      for (const tag of sect.match(re) ?? []) {
+        const type = /w:type="(\w+)"/.exec(tag)?.[1] ?? 'default';
+        if (!have.has(type)) inherited.set(type, tag); // later sections override earlier ones
+      }
+    }
+    if (inherited.size) result = result.replace(/(<w:sectPr\b[^>]*>)/, `$1${[...inherited.values()].join('')}`);
+  }
+  return result;
+}
+
+/**
  * Swaps everything in the document body for bodyXml, keeping the final section properties
  * (page size, margins, and the links to the header and footer that make up the letterhead).
  */
@@ -60,6 +82,7 @@ export function replaceBody(documentXml: string, bodyXml: string): string {
     // Only the body-level section (nothing but its own tags after it), not one inside a paragraph.
     if (!tail.includes('</w:p>')) section = tail.trim();
   }
+  if (section) section = inheritHeaderFooterRefs(section, inner.slice(0, at));
   return `${documentXml.slice(0, m.index)}<w:body>${bodyXml}${section}</w:body>${documentXml.slice(m.index + m[0].length)}`;
 }
 
@@ -230,6 +253,8 @@ export interface LetterheadView {
   footerLines: LetterheadLine[];
   /** Pictures in the footer (for example a strip of logos or an address image). */
   footerImages: LetterheadImage[];
+  /** Pictures in the header or footer in a format the browser cannot draw (for example .emf). */
+  skippedPictures: number;
   page: { top: number; bottom: number; left: number; right: number; header: number; footer: number };
 }
 
@@ -338,6 +363,7 @@ export function readLetterhead(template: Uint8Array): LetterheadView {
       const extent = /<wp:extent\b[^>]*>/.exec(drawing)?.[0] ?? '';
       const cx = attr(extent, 'cx');
       const cy = attr(extent, 'cy');
+      if (path && files[path] && !type) view.skippedPictures++;
       if (!path || !type || !files[path] || !cx || !cy) continue;
       const floating = /<wp:anchor\b/.test(drawing);
       const side = /<wp:positionH\b[^>]*>\s*<wp:align>(\w+)<\/wp:align>/.exec(drawing)?.[1];
@@ -356,6 +382,7 @@ export function readLetterhead(template: Uint8Array): LetterheadView {
     headerLines: [],
     footerLines: [],
     footerImages: [],
+    skippedPictures: 0,
     page: { top: inches('w:top', 1), bottom: inches('w:bottom', 1), left: inches('w:left', 1), right: inches('w:right', 1), header: inches('w:header', 0.5), footer: inches('w:footer', 0.5) },
   };
 
@@ -368,8 +395,12 @@ export function readLetterhead(template: Uint8Array): LetterheadView {
 
   // Footer: the default one, or, if that shows nothing (some letterheads keep their footer in
   // the first-page footer), the first-page or even-page one. Text in text boxes and pictures count.
-  for (const type of ['default', 'first', 'even']) {
-    const footerPath = partFor('footer', type);
+  // A template stored by an older version may have lost its footer link; then any footer part counts.
+  const loose = Object.keys(files)
+    .filter((f) => /^word\/footer\d*\.xml$/.test(f))
+    .sort();
+  const candidates = [...['default', 'first', 'even'].map((t) => partFor('footer', t)), ...loose];
+  for (const footerPath of candidates) {
     if (!footerPath) continue;
     const xml = strFromU8(files[footerPath]);
     const lines = [...textLines(xml), ...textBoxLines(xml)];

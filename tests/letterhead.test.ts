@@ -1,6 +1,6 @@
-import { strToU8, zipSync } from 'fflate';
+import { strToU8, unzipSync, zipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
-import { mergeTemplates, parseTemplateMap, readLetterhead, stripTemplate } from '../src/docx';
+import { mergeTemplates, parseTemplateMap, readLetterhead, replaceBody, stripTemplate } from '../src/docx';
 import { letterheadPage, plainPage } from '../src/printhtml';
 
 const rels = (items: [string, string][]) =>
@@ -170,5 +170,25 @@ describe('merging letterheads from the browser and an offline copy', () => {
   it('copes with nothing on either side', () => {
     expect(mergeTemplates({}, {}, 0, 0)).toEqual({});
     expect(mergeTemplates({}, embedded, 0, 0)).toEqual(embedded);
+  });
+});
+
+describe('footer links kept from earlier sections', () => {
+  it('keeps the footer link when the final section had none of its own', () => {
+    const early = '<w:p><w:pPr><w:sectPr><w:footerReference w:type="default" r:id="rId1"/><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:pPr></w:p>';
+    const out = replaceBody(`<w:document><w:body>${early}<w:p/><w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>`, '<w:p/>');
+    expect(out).toContain('<w:footerReference w:type="default" r:id="rId1"/>');
+  });
+  it('does not override the final section’s own footer link', () => {
+    const early = '<w:p><w:pPr><w:sectPr><w:footerReference w:type="default" r:id="rId1"/></w:sectPr></w:pPr></w:p>';
+    const out = replaceBody(`<w:document><w:body>${early}<w:sectPr><w:footerReference w:type="default" r:id="rId2"/></w:sectPr></w:body></w:document>`, '<w:p/>');
+    expect(out).toContain('rId2');
+    expect(out).not.toContain('rId1');
+  });
+  it('finds a footer part even when no link to it is left', () => {
+    const file = boxFooterLetterhead(`<w:ftr>${textBox}</w:ftr>`, '<w:ftr/>');
+    const files = unzipSync(file);
+    files['word/document.xml'] = strToU8('<w:document><w:body><w:p/><w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>');
+    expect(readLetterhead(zipSync(files)).footerLines.map((l) => l.text)).toEqual(['1 Example Road']);
   });
 });

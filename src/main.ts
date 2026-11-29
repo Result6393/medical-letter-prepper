@@ -542,7 +542,10 @@ function doPrint(): void {
   let page = plainPage(html, settings.topMarginMm);
   if (printLetterhead && template) {
     try {
-      page = letterheadPage(readLetterhead(fromBase64(template.data)), html);
+      const view = readLetterhead(fromBase64(template.data));
+      page = letterheadPage(view, html);
+      if (view.skippedPictures) say('Some letterhead pictures are in a format the browser cannot print (such as .emf). Save them as PNG in Word and reload the letterhead.', 8000);
+      else if (!view.footerLines.length && !view.footerImages.length) say('No footer was found in the letterhead file, so none is printed.', 6000);
     } catch {
       say('Could not read the letterhead, so this prints without it.', 6000);
     }
